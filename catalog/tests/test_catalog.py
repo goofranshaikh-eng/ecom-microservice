@@ -61,6 +61,7 @@ def test_search_returns_matching_products():
                 "name": "Widget",
                 "price_minor_units": 1000,
                 "sellable": True,
+                "sku": "",
             }
         ]
     }
@@ -86,6 +87,7 @@ def test_fetch_sellable_product():
         "name": "Widget",
         "price_minor_units": 1000,
         "sellable": True,
+        "sku": "",
     }
     products_collection.find_one.assert_called_once_with({"_id": product_id})
 
@@ -107,7 +109,71 @@ def test_fetch_unsellable_product():
         "name": "Gadget",
         "price_minor_units": 2000,
         "sellable": False,
+        "sku": "",
     }
+
+
+def test_product_with_sku_is_returned_by_lookup_and_search():
+    """AC-1: lookup and search return the stored sku."""
+    product_id = ObjectId()
+    doc = {
+        "_id": product_id,
+        "name": "Widget",
+        "price_minor_units": 1000,
+        "sellable": True,
+        "sku": "WID-001",
+    }
+    products_collection.find_one.return_value = doc
+    products_collection.find.return_value = [doc]
+
+    lookup = client.get(f"/products/{product_id}")
+    search = client.get("/products/search", params={"q": "widget"})
+
+    expected = {
+        "id": str(product_id),
+        "name": "Widget",
+        "price_minor_units": 1000,
+        "sellable": True,
+        "sku": "WID-001",
+    }
+    assert lookup.status_code == 200
+    assert lookup.json() == expected
+    assert search.status_code == 200
+    assert search.json() == {"products": [expected]}  # AC-1
+
+
+def test_product_without_sku_returns_empty_sku_on_lookup_and_search():
+    """AC-2: a missing or null stored sku is returned as an empty string."""
+    missing_id = ObjectId()
+    null_id = ObjectId()
+    docs = {
+        missing_id: {
+            "_id": missing_id,
+            "name": "Widget",
+            "price_minor_units": 1000,
+            "sellable": True,
+        },
+        null_id: {
+            "_id": null_id,
+            "name": "Widget Pro",
+            "price_minor_units": 2000,
+            "sellable": True,
+            "sku": None,
+        },
+    }
+    products_collection.find_one.side_effect = lambda query: docs[query["_id"]]
+    products_collection.find.return_value = list(docs.values())
+
+    for product_id in (missing_id, null_id):
+        lookup = client.get(f"/products/{product_id}")
+        assert lookup.status_code == 200
+        assert lookup.json()["sku"] == ""
+
+    search = client.get("/products/search", params={"q": "widget"})
+    assert search.status_code == 200
+    products = search.json()["products"]
+    assert [p["id"] for p in products] == [str(missing_id), str(null_id)]
+    assert [p["sku"] for p in products] == ["", ""]  # AC-2
 
 
 def test_product_not_found_returns_404():

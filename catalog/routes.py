@@ -16,6 +16,7 @@ def _to_product(doc: dict) -> Product:
         name=doc["name"],
         price_minor_units=doc["price_minor_units"],
         sellable=doc["sellable"],
+        sku=doc.get("sku") or "",  # AC-1, AC-2: missing, null, or empty sku reads as ""
     )
 
 
@@ -58,7 +59,7 @@ def search_products(q: str | None = Query(default=None)) -> ProductSearchRespons
     summary="Fetch a product",
     description=(
         "Public endpoint (no authorization in v1). [AUTH_DEFERRED] "
-        "Returns the product name, price in minor units, and sellable flag. "
+        "Returns the product name, price in minor units, sellable flag, and sku (an empty string when the product has none). "
         "An unsellable product still returns its price; the cart service refuses add-to-cart."
     ),
     responses={
