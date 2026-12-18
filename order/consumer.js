@@ -19,8 +19,9 @@ const orderRequestedSchema = Joi.object({
   event_type: Joi.string().valid('OrderRequested').required(),
   payment_reference: Joi.string().trim().min(1).required(),
   checkout_id: Joi.string().trim().min(1).required(),
-  shopper_id: Joi.string().trim().min(1),
-  email: Joi.string().trim().min(1),
+  // AC-4: a null shopper_id or email from checkout is read as absent.
+  shopper_id: Joi.string().trim().min(1).empty(null),
+  email: Joi.string().trim().min(1).empty(null),
   ship_to: Joi.object({
     street: Joi.string().trim().min(1).required(),
     city: Joi.string().trim().min(1).required(),
@@ -32,8 +33,12 @@ const orderRequestedSchema = Joi.object({
       Joi.object({
         product_id: Joi.string().trim().min(1).required(),
         quantity: Joi.number().integer().positive().required(),
-        price_snapshot_minor_units: Joi.number().integer().min(0).required(),
-      }),
+        // AC-4: checkout sends price_minor_units; older events send price_snapshot_minor_units.
+        price_snapshot_minor_units: Joi.number().integer().min(0),
+        price_minor_units: Joi.number().integer().min(0),
+        // AC-2, AC-3: missing or null sku becomes ""; a string sku is kept.
+        sku: Joi.string().allow('').empty(null).default(''),
+      }).or('price_snapshot_minor_units', 'price_minor_units'),
     )
     .min(1)
     .required(),
@@ -48,7 +53,10 @@ function buildOrderDoc(msg) {
     lines: msg.lines.map((line) => ({
       product_id: line.product_id,
       quantity: line.quantity,
-      price_minor_units: line.price_snapshot_minor_units,
+      // AC-4: price_snapshot_minor_units wins when both keys are present; 0 is kept.
+      price_minor_units: line.price_snapshot_minor_units ?? line.price_minor_units,
+      // AC-2, AC-3: store the validated sku, or "" when none was sent.
+      sku: line.sku ?? '',
     })),
     total_minor_units: msg.total_minor_units,
     created_at: new Date(),

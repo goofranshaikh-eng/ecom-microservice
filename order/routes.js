@@ -47,6 +47,10 @@ const router = express.Router();
  *         price_minor_units:
  *           type: integer
  *           minimum: 0
+ *         sku:
+ *           type: string
+ *           default: ""
+ *           description: Product SKU. Empty string when the product has none.
  *     CreateOrderRequest:
  *       type: object
  *       required: [ship_to, lines, total_minor_units, payment_reference]
@@ -128,6 +132,7 @@ const router = express.Router();
  *               - product_id: prod1
  *                 quantity: 2
  *                 price_minor_units: 1000
+ *                 sku: WID-001
  *             total_minor_units: 2000
  *             payment_reference: pay_abc123
  *     responses:
@@ -257,7 +262,8 @@ router.get('/:order_id', async (req, res) => {
       ...(doc.shopper_id !== undefined ? { shopper_id: doc.shopper_id } : {}),
       ...(doc.email !== undefined ? { email: doc.email } : {}),
       ship_to: doc.ship_to,
-      lines: doc.lines,
+      // AC-2, AC-3: always return sku; a missing or null stored value reads as "".
+      lines: doc.lines.map((line) => ({ ...line, sku: line.sku ?? '' })),
       total_minor_units: doc.total_minor_units,
       payment_reference: doc.payment_reference,
       created_at: doc.created_at.toISOString(),
