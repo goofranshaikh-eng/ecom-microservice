@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import httpx
+import pytest
 from bson import ObjectId
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -240,6 +241,7 @@ def test_guest_checkout_success():
             "product_id": "prod1",
             "quantity": 2,
             "price_snapshot_minor_units": 1000,
+            "sku": "",
         }
     ]
     payment_reference = checkout["payment_reference"]
@@ -255,7 +257,12 @@ def test_guest_checkout_success():
     assert outbox_row["payload"]["email"] == "guest@example.com"
     assert outbox_row["payload"]["ship_to"] == ship_to
     assert outbox_row["payload"]["lines"] == [
-        {"product_id": "prod1", "quantity": 2, "price_minor_units": 1000}
+        {
+            "product_id": "prod1",
+            "quantity": 2,
+            "price_minor_units": 1000,
+            "sku": "",
+        }
     ]
     assert outbox_row["payload"]["total_minor_units"] == 2000
     assert outbox_row["payload"]["payment_reference"] == payment_reference
@@ -291,6 +298,7 @@ def test_signed_in_checkout_success():
             "product_id": "prod1",
             "quantity": 1,
             "price_snapshot_minor_units": 1000,
+            "sku": "",
         }
     ]
     assert checkout["total_minor_units"] == 1000
@@ -1200,3 +1208,186 @@ def test_checkout_status_database_query_failed():
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Database query failed"}
+
+
+def _check_out_cart_with_lines(cart_id: str, lines: list):
+    """Serve `lines` from the cart fake, check out, return (stored checkout, outbox row)."""
+    cart = _seed_cart(cart_id, 1)
+    cart["lines"] = lines
+    cart["total_minor_units"] = sum(
+        line["price_snapshot_minor_units"] * line["quantity"] for line in lines
+    )
+    response = client.post(
+        "/checkout",
+        json={
+            "cart_id": cart_id,
+            "email": "guest@example.com",
+            "ship_to": _ship_to(),
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "accepted"
+    stored = checkouts_collection.find_one({"cart_id": cart_id})
+    outbox = outbox_collection.find_one(
+        {"payment_reference": stored["payment_reference"]}
+    )
+    return stored, outbox
+
+
+def test_checkout_copies_sku_to_stored_line_and_event_line():
+    """AC-3: a cart SKU is copied onto the stored line and the OrderRequested line."""
+    stored, outbox = _check_out_cart_with_lines(
+        "cart-sku-1",
+        [
+            {
+                "product_id": "prod1",
+                "quantity": 2,
+                "price_snapshot_minor_units": 1000,
+                "sku": "WID-001",
+            }
+        ],
+    )
+
+    assert stored["lines"][0]["sku"] == "WID-001"
+    assert outbox["payload"]["lines"] == [
+        {
+            "product_id": "prod1",
+            "quantity": 2,
+            "price_minor_units": 1000,
+            "sku": "WID-001",
+        }
+    ]  # AC-3
+
+
+def test_checkout_without_cart_sku_gives_empty_sku():
+    """AC-2: a missing or null cart SKU becomes an empty string, and checkout still succeeds."""
+    stored, outbox = _check_out_cart_with_lines(
+        "cart-nosku-1",
+        [
+            {
+                "product_id": "prod_missing",
+                "quantity": 1,
+                "price_snapshot_minor_units": 1000,
+            },
+            {
+                "product_id": "prod_null",
+                "quantity": 1,
+                "price_snapshot_minor_units": 500,
+                "sku": None,
+            },
+        ],
+    )
+
+    assert [line["sku"] for line in stored["lines"]] == ["", ""]
+    assert [line["sku"] for line in outbox["payload"]["lines"]] == ["", ""]
+    assert [line["product_id"] for line in outbox["payload"]["lines"]] == [
+        "prod_missing",
+        "prod_null",
+    ]  # AC-2
+
+
+def test_pre_change_checkout_record_and_outbox_row_still_work(monkeypatch):
+    """AC-4: a checkout and unpublished outbox row from before sku still load and publish."""
+    import relay
+    from models import CheckoutRecord
+
+    now = datetime.utcnow()
+    old_record = {
+        "checkout_id": "co-old-1",
+        "payment_reference": "pay-old-1",
+        "cart_id": "cart-old-1",
+        "shopper_id": None,
+        "email": "guest@example.com",
+        "ship_to": {
+            "street": "1 Main St",
+            "city": "Springfield",
+            "postal_code": "12345",
+            "country": "USA",
+        },
+        "lines": [
+            {"product_id": "prod1", "quantity": 2, "price_snapshot_minor_units": 1000}
+        ],
+        "total_minor_units": 2000,
+        "status": "accepted",
+        "order_id": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    record = CheckoutRecord(**old_record)
+    assert record.lines[0].sku == ""
+
+    # An unpublished OrderRequested row written before the change has no sku.
+    old_payload = {
+        "event_type": "OrderRequested",
+        "payment_reference": "pay-old-1",
+        "checkout_id": "co-old-1",
+        "shopper_id": None,
+        "email": "guest@example.com",
+        "ship_to": old_record["ship_to"],
+        "lines": [
+            {"product_id": "prod1", "quantity": 2, "price_minor_units": 1000}
+        ],
+        "total_minor_units": 2000,
+        "timestamp": now.isoformat(),
+    }
+    old_row = {
+        "_id": "row-old-1",
+        "event_type": "OrderRequested",
+        "payload": old_payload,
+        "payment_reference": "pay-old-1",
+        "published": False,
+    }
+
+    class _Cursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def limit(self, _n):
+            return iter(self._rows)
+
+    class _Outbox:
+        def find(self, _query):
+            return _Cursor([old_row])
+
+    class _Channel:
+        def __init__(self):
+            self.published = []
+
+        def exchange_declare(self, **kwargs):
+            pass
+
+        def confirm_delivery(self):
+            pass
+
+        def basic_publish(self, exchange, routing_key, body, properties):
+            self.published.append((exchange, routing_key, body))
+
+    class _Connection:
+        def __init__(self, channel):
+            self._channel = channel
+
+        def channel(self):
+            return self._channel
+
+    class _StopRelay(Exception):
+        pass
+
+    def _stop(_seconds):
+        raise _StopRelay()
+
+    channel = _Channel()
+    marked = []
+    monkeypatch.setattr(relay, "outbox_collection", _Outbox())
+    monkeypatch.setattr(relay, "get_rabbitmq_connection", lambda: _Connection(channel))
+    monkeypatch.setattr(relay, "mark_published", marked.append)
+    monkeypatch.setattr(relay.time, "sleep", _stop)
+
+    with pytest.raises(_StopRelay):
+        relay.publish_outbox_messages()
+
+    assert marked == ["row-old-1"]
+    assert len(channel.published) == 1
+    exchange, routing_key, body = channel.published[0]
+    assert exchange == "ecom.events"
+    assert routing_key == "order.requested"
+    assert json.loads(body) == old_payload  # published unchanged, no sku added  # AC-4

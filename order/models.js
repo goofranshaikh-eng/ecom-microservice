@@ -19,6 +19,8 @@ const orderLineSchema = Joi.object({
   product_id: Joi.string().trim().min(1).required(),
   quantity: Joi.number().integer().positive().required(),
   price_minor_units: Joi.number().integer().min(0).required(),
+  // AC-2, AC-3: optional sku; a missing or null value becomes "".
+  sku: Joi.string().allow('').empty(null).default(''),
 });
 
 const createOrderSchema = Joi.object({

@@ -7,6 +7,7 @@ class CartLine(BaseModel):
     product_id: str
     quantity: int = Field(..., gt=0)
     price_snapshot_minor_units: int = Field(..., ge=0)
+    sku: str = ""  # AC-4: lines stored without sku read as ""
 
 
 class CartResponse(BaseModel):

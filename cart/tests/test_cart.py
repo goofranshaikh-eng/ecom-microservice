@@ -142,6 +142,7 @@ def test_add_sellable_item_to_cart():
                 "product_id": "prod1",
                 "quantity": 2,
                 "price_snapshot_minor_units": 1000,
+                "sku": "",
             }
         ],
         "total_minor_units": 2000,
@@ -176,6 +177,105 @@ def test_add_unsellable_item_refused():
     }
 
 
+def test_added_line_carries_catalog_sku():
+    catalog_products["prod1"] = {
+        "name": "Widget",
+        "price_minor_units": 1000,
+        "sellable": True,
+        "sku": "WID-001",
+    }
+    cart_id = _create_cart()
+
+    added = client.post(
+        f"/cart/{cart_id}/items",
+        json={"product_id": "prod1", "quantity": 2},
+    )
+
+    expected_lines = [
+        {
+            "product_id": "prod1",
+            "quantity": 2,
+            "price_snapshot_minor_units": 1000,
+            "sku": "WID-001",
+        }
+    ]
+    assert added.status_code == 200
+    assert added.json()["lines"] == expected_lines
+    fetched = client.get(f"/cart/{cart_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["lines"] == expected_lines  # AC-3
+
+
+def test_add_item_without_catalog_sku_gives_empty_sku():
+    catalog_products["prod_missing"] = {
+        "name": "Widget",
+        "price_minor_units": 1000,
+        "sellable": True,
+    }
+    catalog_products["prod_null"] = {
+        "name": "Gadget",
+        "price_minor_units": 2000,
+        "sellable": True,
+        "sku": None,
+    }
+    cart_id = _create_cart()
+
+    for product_id in ("prod_missing", "prod_null"):
+        response = client.post(
+            f"/cart/{cart_id}/items",
+            json={"product_id": product_id, "quantity": 1},
+        )
+        assert response.status_code == 200
+
+    fetched = client.get(f"/cart/{cart_id}")
+    assert fetched.status_code == 200
+    lines = fetched.json()["lines"]
+    assert [line["product_id"] for line in lines] == ["prod_missing", "prod_null"]
+    assert [line["sku"] for line in lines] == ["", ""]  # AC-2
+
+
+def test_cart_stored_before_change_reads_with_empty_sku():
+    cart_id = "cart-started-before-sku"
+    carts[cart_id] = {
+        "_id": cart_id,
+        "lines": [
+            {
+                "product_id": "prod1",
+                "quantity": 2,
+                "price_snapshot_minor_units": 1000,
+            },
+            {
+                "product_id": "prod2",
+                "quantity": 1,
+                "price_snapshot_minor_units": 500,
+            },
+        ],
+        "total_minor_units": 2500,
+    }
+
+    response = client.get(f"/cart/{cart_id}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "cart_id": cart_id,
+        "lines": [
+            {
+                "product_id": "prod1",
+                "quantity": 2,
+                "price_snapshot_minor_units": 1000,
+                "sku": "",
+            },
+            {
+                "product_id": "prod2",
+                "quantity": 1,
+                "price_snapshot_minor_units": 500,
+                "sku": "",
+            },
+        ],
+        "total_minor_units": 2500,
+    }  # AC-4
+
+
 def test_update_item_quantity():
     catalog_products["prod1"] = {
         "name": "Widget",
@@ -203,6 +303,7 @@ def test_update_item_quantity():
                 "product_id": "prod1",
                 "quantity": 3,
                 "price_snapshot_minor_units": 1000,
+                "sku": "",
             }
         ],
         "total_minor_units": 3000,
@@ -273,11 +374,13 @@ def test_get_cart_returns_current_state():
                 "product_id": "prod1",
                 "quantity": 2,
                 "price_snapshot_minor_units": 1000,
+                "sku": "",
             },
             {
                 "product_id": "prod3",
                 "quantity": 1,
                 "price_snapshot_minor_units": 500,
+                "sku": "",
             },
         ],
         "total_minor_units": 2500,

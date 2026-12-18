@@ -70,6 +70,28 @@ function createCollection(seed = []) {
   };
 }
 
+// Calls the GET /:order_id handler with the given collection, no HTTP server.
+async function fetchOrder(collection, orderId) {
+  const db = require('../db');
+  const original = db.getOrdersCollection;
+  db.getOrdersCollection = () => collection;
+  delete require.cache[require.resolve('../routes')];
+  const router = require('../routes'); // destructures db.getOrdersCollection at load
+  db.getOrdersCollection = original;
+
+  const layer = router.stack.find(
+    (l) => l.route && l.route.path === '/:order_id' && l.route.methods.get,
+  );
+  const res = {
+    statusCode: 200,
+    body: undefined,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await layer.route.stack[0].handle({ params: { order_id: orderId } }, res);
+  return res;
+}
+
 function createHarness(collection) {
   const published = [];
   const acks = [];
@@ -532,4 +554,98 @@ test('consumeOrderRequested declares the order queues and consumes manually', as
   assert.equal(calls.consume.queue, 'order.requested.queue');
   assert.equal(calls.consume.options.noAck, false);
   assert.equal(typeof calls.consume.handler, 'function');
+});
+
+test('order line sku is stored and returned', async () => {
+  const collection = createCollection();
+  const harness = createHarness(collection);
+  const payload = orderRequested({
+    payment_reference: 'pay_sku_1',
+    lines: [
+      { product_id: 'prod1', quantity: 2, price_snapshot_minor_units: 1000, sku: 'WID-001' },
+    ],
+  });
+
+  await handleOrderRequested(harness.channel, rabbitMessage(payload), harness.deps);
+
+  const order = collection.orders.find((o) => o.payment_reference === 'pay_sku_1');
+  assert.equal(order.lines[0].sku, 'WID-001');
+  const res = await fetchOrder({ findOne: async () => order }, order._id.toString());
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.lines[0].sku, 'WID-001'); // AC-3
+});
+
+test('order line without sku or with null sku gets an empty sku', async () => {
+  const collection = createCollection();
+  const harness = createHarness(collection);
+  const missing = orderRequested({
+    payment_reference: 'pay_nosku_1',
+    lines: [{ product_id: 'prod1', quantity: 1, price_snapshot_minor_units: 1000 }],
+  });
+  const nulled = orderRequested({
+    payment_reference: 'pay_nosku_2',
+    lines: [{ product_id: 'prod2', quantity: 1, price_snapshot_minor_units: 500, sku: null }],
+  });
+
+  await handleOrderRequested(harness.channel, rabbitMessage(missing), harness.deps);
+  await handleOrderRequested(harness.channel, rabbitMessage(nulled), harness.deps);
+
+  assert.equal(harness.nacks.length, 0);
+  assert.equal(collection.orders.length, 2);
+  for (const ref of ['pay_nosku_1', 'pay_nosku_2']) {
+    const order = collection.orders.find((o) => o.payment_reference === ref);
+    assert.equal(order.lines[0].sku, '');
+  } // AC-2
+});
+
+test('event from before the change is consumed with an empty sku', async () => {
+  const collection = createCollection();
+  const harness = createHarness(collection);
+  // Shape checkout emits today: price_minor_units, and null for the unused identity field.
+  const checkoutShaped = orderRequested({
+    payment_reference: 'pay_old_1',
+    shopper_id: null,
+    email: 'guest@example.com',
+    lines: [{ product_id: 'prod1', quantity: 2, price_minor_units: 1500 }],
+  });
+  const snapshotShaped = orderRequested({
+    payment_reference: 'pay_old_2',
+    lines: [{ product_id: 'prod2', quantity: 1, price_snapshot_minor_units: 0 }],
+  });
+
+  await handleOrderRequested(harness.channel, rabbitMessage(checkoutShaped), harness.deps);
+  await handleOrderRequested(harness.channel, rabbitMessage(snapshotShaped), harness.deps);
+
+  assert.equal(harness.nacks.length, 0);
+  const first = collection.orders.find((o) => o.payment_reference === 'pay_old_1');
+  assert.equal(first.lines[0].sku, '');
+  assert.equal(first.lines[0].price_minor_units, 1500);
+  assert.equal(first.shopper_id, undefined);
+  assert.equal(first.email, 'guest@example.com');
+  const second = collection.orders.find((o) => o.payment_reference === 'pay_old_2');
+  assert.equal(second.lines[0].sku, '');
+  assert.equal(second.lines[0].price_minor_units, 0); // AC-4
+});
+
+test('stored order without sku is returned with an empty sku', async () => {
+  const withoutKey = {
+    _id: new ObjectId(),
+    payment_reference: 'pay_stored_1',
+    ship_to: { street: '1 Main St', city: 'Springfield', postal_code: '12345', country: 'USA' },
+    lines: [{ product_id: 'prod1', quantity: 2, price_minor_units: 1000 }],
+    total_minor_units: 2000,
+    created_at: new Date(),
+  };
+  const withNull = {
+    ...withoutKey,
+    _id: new ObjectId(),
+    lines: [{ product_id: 'prod1', quantity: 2, price_minor_units: 1000, sku: null }],
+  };
+
+  for (const doc of [withoutKey, withNull]) {
+    const res = await fetchOrder({ findOne: async () => doc }, doc._id.toString());
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.lines[0].sku, '');
+    assert.equal(res.body.lines[0].price_minor_units, 1000);
+  } // AC-2
 });

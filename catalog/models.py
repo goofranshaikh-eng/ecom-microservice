@@ -8,6 +8,7 @@ class Product(BaseModel):
     name: str = Field(..., min_length=1)
     price_minor_units: int = Field(..., ge=0)
     sellable: bool
+    sku: str = ""  # AC-1, AC-2
 
 
 class ProductSearchResponse(BaseModel):

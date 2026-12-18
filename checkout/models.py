@@ -22,6 +22,7 @@ class CheckoutLine(BaseModel):
     product_id: str
     quantity: int
     price_snapshot_minor_units: int
+    sku: str = ""  # AC-4: a line stored before sku existed reads as ""
 
 
 class CheckoutRecord(BaseModel):
