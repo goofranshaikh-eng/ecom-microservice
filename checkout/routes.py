@@ -46,6 +46,7 @@ def _checkout_lines(lines: list) -> list:
             product_id=line["product_id"],
             quantity=line["quantity"],
             price_snapshot_minor_units=line["price_snapshot_minor_units"],
+            sku=line.get("sku") or "",  # AC-2, AC-3
         )
         for line in lines
     ]
@@ -58,6 +59,7 @@ def _payload_lines(lines: list) -> list:
             "product_id": line["product_id"],
             "quantity": line["quantity"],
             "price_minor_units": line["price_snapshot_minor_units"],
+            "sku": line.get("sku") or "",  # AC-2, AC-3
         }
         for line in lines
     ]

@@ -643,3 +643,52 @@ async def test_database_isolation():
     
     # Assert no cross-database writes (implicit from above assertions)
     mongo_client.close()
+
+
+@pytest.mark.asyncio
+async def test_sku_reaches_placed_order():
+    """AC-3: a catalog SKU is on the cart line and on the placed order."""
+    import httpx
+    from pymongo import MongoClient
+
+    sku = "E2E-SKU-001"
+    product_id = str(
+        MongoClient(MONGODB_URI)["catalog_db"]["products"].insert_one(
+            {
+                "name": "E2E Widget",
+                "price_minor_units": 1500,
+                "sellable": True,
+                "sku": sku,
+            }
+        ).inserted_id
+    )
+
+    async with httpx.AsyncClient() as http:
+        cart_id = (await http.post(f"{CART_URL}/cart")).json()["cart_id"]
+        added = await http.post(
+            f"{CART_URL}/cart/{cart_id}/items",
+            json={"product_id": product_id, "quantity": 2},
+        )
+        assert added.status_code == 200
+        assert added.json()["lines"][0]["sku"] == sku
+
+        placed = await http.post(
+            f"{CHECKOUT_URL}/checkout",
+            json={
+                "cart_id": cart_id,
+                "email": "guest@example.com",
+                "ship_to": _ship_to(),
+            },
+        )
+        assert placed.status_code == 200
+        checkout_id = placed.json()["checkout_id"]
+
+    def _order_id():
+        status = httpx.get(f"{CHECKOUT_URL}/checkout/{checkout_id}").json()
+        return status.get("order_id")
+
+    assert _poll_until(lambda: _order_id() is not None)
+
+    # Verify the mount prefix of the order router in order/index.js.
+    order = httpx.get(f"{ORDER_URL}/orders/{_order_id()}").json()
+    assert [line["sku"] for line in order["lines"]] == [sku]  # AC-3
