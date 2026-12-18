@@ -104,6 +104,7 @@ def get_cart(cart_id: str) -> CartResponse:
         "[CATALOG_URL_HARDCODED] [HTTP_TIMEOUT_DEFAULT] [NO_RETRY] "
         "[IDEMPOTENCY_DEFERRED] a repeated add increments quantity. "
         "[PRICE_DRIFT_DEFERRED] the price snapshot is set only on the first add. "
+        "The sku is snapshotted from catalog on the first add, like the price, and is an empty string when catalog has none. "
         "[MAX_QUANTITY_DEFERRED]"
     ),
     responses={
@@ -152,6 +153,8 @@ async def add_item(cart_id: str, body: AddItemRequest) -> CartResponse:
         raise HTTPException(status_code=500, detail="Catalog service unavailable")
 
     catalog_product = catalog_response.json()
+    # AC-2, AC-3: snapshot catalog sku; a missing key, None, or "" becomes "".
+    sku = catalog_product.get("sku") or ""
     if catalog_product["sellable"] is False:
         return _error(
             error="Product cannot be added",
@@ -172,6 +175,7 @@ async def add_item(cart_id: str, body: AddItemRequest) -> CartResponse:
                 "product_id": body.product_id,
                 "quantity": body.quantity,
                 "price_snapshot_minor_units": catalog_product["price_minor_units"],
+                "sku": sku,  # AC-2, AC-3
             }
         )
 
